@@ -15,4 +15,10 @@ final class Uuid
 
         return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($bytes), 4));
     }
+
+    /// Acepta solo UUID con formato estándar (8-4-4-4-12 hexadecimales), sin importar mayúsculas.
+    public static function esValido(string $valor): bool
+    {
+        return preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $valor) === 1;
+    }
 }
