@@ -7,6 +7,7 @@ namespace App\Http;
 use App\Models\GeoPoint;
 use App\Models\Pharmacy;
 use App\Models\TrackPoint;
+use App\Models\Usuario;
 use App\Models\Visit;
 use App\Models\VisitPhoto;
 use App\Models\VisitProduct;
@@ -24,6 +25,23 @@ final class Mapeo
 {
     private const MAX_UNIDADES = 999999;
     private const MAX_TEXTO = 500;
+
+    // ---------- Usuarios ----------
+
+    /**
+     * Datos públicos del usuario. Nunca incluye el hash de la contraseña.
+     * @return array<string, mixed>
+     */
+    public static function usuarioA(Usuario $usuario): array
+    {
+        return [
+            'id' => $usuario->id,
+            'email' => $usuario->email,
+            'nombre' => $usuario->nombre,
+            'rol' => $usuario->rol,
+            'zona' => $usuario->zona,
+        ];
+    }
 
     // ---------- Farmacias ----------
 

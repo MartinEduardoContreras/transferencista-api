@@ -3,16 +3,20 @@
 declare(strict_types=1);
 
 // Prueba de las rutas HTTP contra la base de .env. Todo corre dentro de una transacción
-// que se deshace al final: no deja datos.
+// que se deshace al final: no deja datos, ni siquiera los usuarios de prueba.
 // Uso: php tests/rutas.php
 
 require __DIR__ . '/../vendor/autoload.php';
 
+use App\Auth\Tokens;
 use App\Database\Connection;
 use App\Database\Migrator;
 use App\Http\Aplicacion;
+use App\Models\Usuario;
+use App\Repositories\PdoUsuarioRepository;
 use App\Support\Env;
 use App\Support\Uuid;
+use Firebase\JWT\JWT;
 use Slim\App;
 use Slim\Psr7\Factory\ServerRequestFactory;
 use Slim\Psr7\Factory\StreamFactory;
@@ -28,13 +32,13 @@ function afirmar(bool $condicion, string $mensaje): void
 }
 
 /** @return array{0: int, 1: mixed} código HTTP y cuerpo JSON decodificado */
-function llamar(App $app, string $metodo, string $ruta, ?array $cuerpo = null, ?string $clave = null): array
+function llamar(App $app, string $metodo, string $ruta, ?array $cuerpo = null, ?string $token = null): array
 {
     $solicitud = (new ServerRequestFactory())->createServerRequest($metodo, $ruta)
         ->withHeader('Accept', 'application/json');
 
-    if ($clave !== null) {
-        $solicitud = $solicitud->withHeader('X-Api-Key', $clave);
+    if ($token !== null) {
+        $solicitud = $solicitud->withHeader('Authorization', 'Bearer ' . $token);
     }
     if ($cuerpo !== null) {
         $solicitud = $solicitud
@@ -47,16 +51,18 @@ function llamar(App $app, string $metodo, string $ruta, ?array $cuerpo = null, ?
     return [$respuesta->getStatusCode(), json_decode((string) $respuesta->getBody(), true)];
 }
 
-$clave = Env::get('API_CLAVE');
-if ($clave === '') {
-    fwrite(STDERR, "Falta API_CLAVE en .env\n");
+$secreto = Env::get('JWT_SECRETO');
+if (strlen($secreto) < 32) {
+    fwrite(STDERR, "Falta JWT_SECRETO (mínimo 32 caracteres) en .env\n");
     exit(1);
 }
 
 $pdo = Connection::desdeEntorno();
 (new Migrator($pdo, __DIR__ . '/../migrations'))->migrar();
 
-$app = Aplicacion::crear($pdo, $clave);
+$app = Aplicacion::crear($pdo, $secreto);
+$usuarios = new PdoUsuarioRepository($pdo);
+$tokens = new Tokens($secreto);
 
 $pdo->beginTransaction();
 try {
@@ -64,6 +70,28 @@ try {
     [$codigo] = llamar($app, 'GET', '/api/salud');
     afirmar($codigo === 200, 'GET /api/salud responde 200');
 
+    echo "Usuarios e inicio de sesión:\n";
+    $clavePrueba = 'clave-de-prueba-123';
+    $admin = new Usuario(Uuid::nuevo(), 'admin-' . Uuid::nuevo() . '@ejemplo.test', 'Admin de prueba', password_hash($clavePrueba, PASSWORD_BCRYPT), 'administrador', null, true);
+    $inactivo = new Usuario(Uuid::nuevo(), 'inactivo-' . Uuid::nuevo() . '@ejemplo.test', 'Inactivo', password_hash($clavePrueba, PASSWORD_BCRYPT), 'transferencista', 'norte', false);
+    $usuarios->guardar($admin);
+    $usuarios->guardar($inactivo);
+
+    [$codigo, $sesion] = llamar($app, 'POST', '/api/sesion', ['email' => strtoupper($admin->email), 'password' => $clavePrueba]);
+    afirmar($codigo === 200 && isset($sesion['token']), 'inicio de sesión correcto devuelve token (correo sin importar mayúsculas)');
+    afirmar(!isset($sesion['usuario']['password_hash']) && $sesion['usuario']['rol'] === 'administrador', 'la respuesta no expone el hash y trae el rol');
+    $token = $sesion['token'];
+
+    [$codigo] = llamar($app, 'POST', '/api/sesion', ['email' => $admin->email, 'password' => 'mala-clave']);
+    afirmar($codigo === 401, 'contraseña incorrecta responde 401');
+    [$codigo] = llamar($app, 'POST', '/api/sesion', ['email' => 'no-existe@ejemplo.test', 'password' => $clavePrueba]);
+    afirmar($codigo === 401, 'correo inexistente responde 401');
+    [$codigo] = llamar($app, 'POST', '/api/sesion', ['email' => $inactivo->email, 'password' => $clavePrueba]);
+    afirmar($codigo === 401, 'usuario desactivado no puede iniciar sesión');
+    [$codigo] = llamar($app, 'POST', '/api/sesion', ['email' => $admin->email]);
+    afirmar($codigo === 401, 'sesión sin contraseña responde 401');
+
+    echo "Protección por token:\n";
     $farmaciaId = Uuid::nuevo();
     $farmacia = [
         'id' => $farmaciaId,
@@ -74,21 +102,27 @@ try {
         'manager' => 'Responsable',
         'priority' => 2,
     ];
-
-    echo "Protección por clave:\n";
     [$codigo] = llamar($app, 'PUT', "/api/farmacias/$farmaciaId", $farmacia);
-    afirmar($codigo === 401, 'PUT sin X-Api-Key responde 401');
-    [$codigo] = llamar($app, 'PUT', "/api/farmacias/$farmaciaId", $farmacia, 'clave-equivocada');
-    afirmar($codigo === 401, 'PUT con clave incorrecta responde 401');
+    afirmar($codigo === 401, 'PUT sin token responde 401');
+    [$codigo] = llamar($app, 'PUT', "/api/farmacias/$farmaciaId", $farmacia, 'token-inventado');
+    afirmar($codigo === 401, 'PUT con token inválido responde 401');
+
+    $firmadoConOtraClave = JWT::encode(['sub' => $admin->id, 'rol' => 'administrador', 'exp' => time() + 60], str_repeat('x', 32), 'HS256');
+    [$codigo] = llamar($app, 'PUT', "/api/farmacias/$farmaciaId", $farmacia, $firmadoConOtraClave);
+    afirmar($codigo === 401, 'token firmado con otra clave responde 401');
+
+    $vencido = JWT::encode(['sub' => $admin->id, 'rol' => 'administrador', 'exp' => time() - 60], $secreto, 'HS256');
+    [$codigo] = llamar($app, 'PUT', "/api/farmacias/$farmaciaId", $farmacia, $vencido);
+    afirmar($codigo === 401, 'token vencido responde 401');
 
     echo "Farmacias:\n";
-    [$codigo, $cuerpo] = llamar($app, 'PUT', "/api/farmacias/$farmaciaId", $farmacia, $clave);
-    afirmar($codigo === 200 && $cuerpo['name'] === 'Farmacia de prueba', 'PUT farmacia con clave guarda y responde 200');
-    [$codigo, $lista] = llamar($app, 'GET', '/api/farmacias', null, $clave);
+    [$codigo, $cuerpo] = llamar($app, 'PUT', "/api/farmacias/$farmaciaId", $farmacia, $token);
+    afirmar($codigo === 200 && $cuerpo['name'] === 'Farmacia de prueba', 'PUT farmacia con token guarda y responde 200');
+    [$codigo, $lista] = llamar($app, 'GET', '/api/farmacias', null, $token);
     afirmar($codigo === 200 && in_array($farmaciaId, array_column($lista, 'id'), true), 'GET farmacias incluye la nueva');
-    [$codigo] = llamar($app, 'PUT', "/api/farmacias/$farmaciaId", array_diff_key($farmacia, ['name' => true]), $clave);
+    [$codigo] = llamar($app, 'PUT', "/api/farmacias/$farmaciaId", array_diff_key($farmacia, ['name' => true]), $token);
     afirmar($codigo === 422, 'farmacia sin nombre responde 422');
-    [$codigo] = llamar($app, 'PUT', '/api/farmacias/' . Uuid::nuevo(), $farmacia, $clave);
+    [$codigo] = llamar($app, 'PUT', '/api/farmacias/' . Uuid::nuevo(), $farmacia, $token);
     afirmar($codigo === 422, 'id de ruta distinto al del cuerpo responde 422');
 
     echo "Visitas:\n";
@@ -124,36 +158,36 @@ try {
         'track' => [['id' => Uuid::nuevo(), 'time_at' => '2026-12-04T15:35:00Z', 'lat' => 4.6, 'lng' => -74.1, 'acc' => 9.0, 'distance_m' => 12.5]],
     ];
 
-    [$codigo] = llamar($app, 'PUT', "/api/visitas/$visitaId", $visita, $clave);
+    [$codigo] = llamar($app, 'PUT', "/api/visitas/$visitaId", $visita, $token);
     afirmar($codigo === 200, 'PUT visita válida responde 200');
 
-    [$codigo, $leida] = llamar($app, 'GET', "/api/visitas/$visitaId", null, $clave);
+    [$codigo, $leida] = llamar($app, 'GET', "/api/visitas/$visitaId", null, $token);
     afirmar($codigo === 200 && count($leida['products']) === 1 && $leida['products'][0]['units'] === 12, 'GET visita devuelve los productos');
     afirmar($leida['arrival_at'] === '2026-12-04T15:30:00.000Z', 'la fecha de llegada viaja en UTC con milisegundos');
     afirmar($leida['check_in']['lat'] === 4.6 && $leida['check_out'] === null, 'GPS de entrada y salida correctos');
 
-    [$codigo, $delaFarmacia] = llamar($app, 'GET', "/api/farmacias/$farmaciaId/visitas", null, $clave);
+    [$codigo, $delaFarmacia] = llamar($app, 'GET', "/api/farmacias/$farmaciaId/visitas", null, $token);
     afirmar($codigo === 200 && count($delaFarmacia) === 1, 'GET visitas de la farmacia lista la visita');
 
     $conUnidadesMalas = $visita;
     $conUnidadesMalas['products'][0]['units'] = 1000000;
-    [$codigo, $error] = llamar($app, 'PUT', "/api/visitas/$visitaId", $conUnidadesMalas, $clave);
+    [$codigo, $error] = llamar($app, 'PUT', "/api/visitas/$visitaId", $conUnidadesMalas, $token);
     afirmar($codigo === 422 && str_contains($error['error'], 'units'), 'unidades fuera de rango responden 422');
 
     $conFarmaciaInexistente = $visita;
     $conFarmaciaInexistente['pharmacy_id'] = Uuid::nuevo();
     $conFarmaciaInexistente['id'] = Uuid::nuevo();
-    [$codigo] = llamar($app, 'PUT', '/api/visitas/' . $conFarmaciaInexistente['id'], $conFarmaciaInexistente, $clave);
+    [$codigo] = llamar($app, 'PUT', '/api/visitas/' . $conFarmaciaInexistente['id'], $conFarmaciaInexistente, $token);
     afirmar($codigo === 422, 'visita con farmacia inexistente responde 422');
 
     $promocionInvalida = $visita;
     $promocionInvalida['promotions'][0]['kind'] = 'devolucion';
-    [$codigo] = llamar($app, 'PUT', "/api/visitas/$visitaId", $promocionInvalida, $clave);
+    [$codigo] = llamar($app, 'PUT', "/api/visitas/$visitaId", $promocionInvalida, $token);
     afirmar($codigo === 422, 'tipo de promoción desconocido responde 422');
 
-    [$codigo] = llamar($app, 'GET', '/api/visitas/no-es-uuid', null, $clave);
+    [$codigo] = llamar($app, 'GET', '/api/visitas/no-es-uuid', null, $token);
     afirmar($codigo === 422, 'id que no es UUID responde 422 en GET');
-    [$codigo] = llamar($app, 'GET', '/api/visitas/' . Uuid::nuevo(), null, $clave);
+    [$codigo] = llamar($app, 'GET', '/api/visitas/' . Uuid::nuevo(), null, $token);
     afirmar($codigo === 404, 'visita inexistente responde 404');
 
     $pdo->rollBack();

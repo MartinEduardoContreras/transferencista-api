@@ -10,4 +10,4 @@ use App\Support\Env;
 
 Env::cargar(__DIR__ . '/../.env');
 
-Aplicacion::crear(Connection::desdeEntorno(), Env::get('API_CLAVE'))->run();
+Aplicacion::crear(Connection::desdeEntorno(), Env::get('JWT_SECRETO'))->run();

@@ -24,11 +24,25 @@ API en PHP 8.4 con Slim 4 y PostgreSQL. Se despliega por FTP en el servidor de c
    php bin\migrate.php
    ```
 
-5. Corre la prueba de integración (usa la base de `.env` y no deja datos):
+5. Corre las pruebas (usan la base de `.env` y no dejan datos):
 
    ```powershell
    php tests\integracion.php
+   php tests\rutas.php
    ```
+
+6. Crea el primer administrador. Si no defines `PASSWORD`, se genera una contraseña y se muestra una sola vez:
+
+   ```powershell
+   php bin\crear_usuario.php admin@tuempresa.com "Nombre" administrador
+   ```
+
+## Autenticación
+
+- `POST /api/sesion` con `{"email": "...", "password": "..."}` devuelve un token JWT (válido 12 horas).
+- Las demás rutas de `/api` exigen el encabezado `Authorization: Bearer <token>`.
+- `JWT_SECRETO` en `.env` firma los tokens. Debe tener al menos 32 caracteres y ser distinto en PC y servidor.
+- Roles: `transferencista`, `supervisor`, `administrador`. Los filtros por zona y propietario llegan en el siguiente paso.
 
 ## Estructura
 

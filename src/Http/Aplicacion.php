@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace App\Http;
 
+use App\Auth\Tokens;
 use App\Repositories\PdoPharmacyRepository;
+use App\Repositories\PdoUsuarioRepository;
 use App\Repositories\PdoVisitRepository;
 use App\Repositories\PharmacyRepository;
+use App\Repositories\UsuarioRepository;
 use App\Repositories\VisitRepository;
 use App\Support\Uuid;
 use InvalidArgumentException;
@@ -20,28 +23,52 @@ use Slim\Routing\RouteCollectorProxy;
 /// Arma la aplicación HTTP con sus rutas. Lo usan public/index.php y las pruebas.
 final class Aplicacion
 {
-    public static function crear(PDO $pdo, string $claveApi): App
+    public static function crear(PDO $pdo, string $secretoJwt): App
     {
         return self::montar(
             new PdoPharmacyRepository($pdo),
             new PdoVisitRepository($pdo),
-            $claveApi,
+            new PdoUsuarioRepository($pdo),
+            new Tokens($secretoJwt),
         );
     }
 
     public static function montar(
         PharmacyRepository $farmacias,
         VisitRepository $visitas,
-        string $claveApi,
+        UsuarioRepository $usuarios,
+        Tokens $tokens,
     ): App {
         $app = AppFactory::create();
         $app->addBodyParsingMiddleware();
         $app->addRoutingMiddleware();
         $app->addErrorMiddleware(false, true, true);
 
-        // Pública: sirve para comprobar que la API responde.
+        // Públicas: comprobar que la API responde y obtener un token.
         $app->get('/api/salud', static function (Request $solicitud, Response $respuesta): Response {
             return Respuesta::json($respuesta, ['estado' => 'ok', 'version_php' => PHP_VERSION]);
+        });
+
+        $app->post('/api/sesion', static function (Request $s, Response $r) use ($usuarios, $tokens): Response {
+            try {
+                $datos = self::cuerpo($s);
+                $correo = is_string($datos['email'] ?? null) ? $datos['email'] : '';
+                $clave = is_string($datos['password'] ?? null) ? $datos['password'] : '';
+                $usuario = $usuarios->buscarPorEmail($correo);
+
+                // Mismo mensaje para correo inexistente y contraseña incorrecta.
+                if ($usuario === null || !$usuario->activo || !password_verify($clave, $usuario->passwordHash)) {
+                    return Respuesta::error($r, 'Correo o contraseña incorrectos.', 401);
+                }
+
+                return Respuesta::json($r, [
+                    'token' => $tokens->emitir($usuario),
+                    'expira_en' => $tokens->duracionSegundos(),
+                    'usuario' => Mapeo::usuarioA($usuario),
+                ]);
+            } catch (InvalidArgumentException $error) {
+                return Respuesta::error($r, $error->getMessage(), 422);
+            }
         });
 
         $app->group('/api', function (RouteCollectorProxy $api) use ($farmacias, $visitas): void {
@@ -95,7 +122,7 @@ final class Aplicacion
                     return Respuesta::error($r, $error->getMessage(), 422);
                 }
             });
-        })->add(new ClaveApiMiddleware($claveApi, $app->getResponseFactory()));
+        })->add(new AutenticacionMiddleware($tokens, $app->getResponseFactory()));
 
         return $app;
     }
