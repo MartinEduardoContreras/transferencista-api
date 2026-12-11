@@ -75,8 +75,11 @@ final class Mapeo
 
     // ---------- Visitas ----------
 
-    /** @param array<string, mixed> $datos */
-    public static function visitaDesde(array $datos): Visit
+    /**
+     * El dueño (`$usuarioId`) no viene del cuerpo: lo decide la ruta según el token y la visita existente.
+     * @param array<string, mixed> $datos
+     */
+    public static function visitaDesde(array $datos, ?string $usuarioId): Visit
     {
         return new Visit(
             id: self::uuid($datos, 'id'),
@@ -92,6 +95,7 @@ final class Mapeo
             trackingConsent: self::booleano($datos, 'tracking_consent'),
             signerName: self::texto($datos, 'signer_name'),
             signatureKey: self::textoONull($datos, 'signature_key'),
+            userId: $usuarioId,
             products: array_map(self::productoDesde(...), self::lista($datos, 'products')),
             transfers: array_map(self::transferenciaDesde(...), self::lista($datos, 'transfers')),
             promotions: array_map(self::promocionDesde(...), self::lista($datos, 'promotions')),

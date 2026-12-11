@@ -77,14 +77,15 @@ final class PdoVisitRepository implements VisitRepository
     {
         $consulta = $this->pdo->prepare(
             'INSERT INTO visits (
-                id, pharmacy_id, arrival_at, departure_at, finalized, competitors, notes, training_notes,
+                id, user_id, pharmacy_id, arrival_at, departure_at, finalized, competitors, notes, training_notes,
                 check_in_lat, check_in_lng, check_in_acc, check_out_lat, check_out_lng, check_out_acc,
                 tracking_consent, signer_name, signature_key, updated_at
             ) VALUES (
-                :id, :pharmacy_id, :arrival_at, :departure_at, :finalized, :competitors, :notes, :training_notes,
+                :id, :user_id, :pharmacy_id, :arrival_at, :departure_at, :finalized, :competitors, :notes, :training_notes,
                 :in_lat, :in_lng, :in_acc, :out_lat, :out_lng, :out_acc,
                 :tracking_consent, :signer_name, :signature_key, now()
             )
+            -- El dueño no cambia al actualizar: user_id no aparece en el UPDATE.
             ON CONFLICT (id) DO UPDATE SET
                 pharmacy_id = EXCLUDED.pharmacy_id,
                 arrival_at = EXCLUDED.arrival_at,
@@ -106,6 +107,7 @@ final class PdoVisitRepository implements VisitRepository
         );
         $consulta->execute([
             'id' => $visita->id,
+            'user_id' => $visita->userId,
             'pharmacy_id' => $visita->pharmacyId,
             'arrival_at' => self::fecha($visita->arrivalAt),
             'departure_at' => self::fechaONull($visita->departureAt),
@@ -245,6 +247,7 @@ final class PdoVisitRepository implements VisitRepository
             trackingConsent: self::leerBool($fila['tracking_consent']),
             signerName: (string) $fila['signer_name'],
             signatureKey: $fila['signature_key'] === null ? null : (string) $fila['signature_key'],
+            userId: $fila['user_id'] === null ? null : (string) $fila['user_id'],
             products: $this->productos($id),
             transfers: $this->transferencias($id),
             promotions: $this->promociones($id),

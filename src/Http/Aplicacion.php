@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace App\Http;
 
+use App\Auth\Permisos;
 use App\Auth\Tokens;
+use App\Models\Pharmacy;
+use App\Models\Visit;
 use App\Repositories\PdoPharmacyRepository;
 use App\Repositories\PdoUsuarioRepository;
 use App\Repositories\PdoVisitRepository;
@@ -73,13 +76,27 @@ final class Aplicacion
 
         $app->group('/api', function (RouteCollectorProxy $api) use ($farmacias, $visitas): void {
             $api->get('/farmacias', static function (Request $s, Response $r) use ($farmacias): Response {
-                return Respuesta::json($r, array_map(Mapeo::farmaciaA(...), $farmacias->todas()));
+                $usuario = self::usuarioDe($s);
+                $visibles = array_filter(
+                    $farmacias->todas(),
+                    static fn (Pharmacy $f): bool => Permisos::puedeVerFarmacia($usuario, $f),
+                );
+
+                return Respuesta::json($r, array_map(Mapeo::farmaciaA(...), array_values($visibles)));
             });
 
             $api->put('/farmacias/{id}', static function (Request $s, Response $r, array $args) use ($farmacias): Response {
+                $usuario = self::usuarioDe($s);
                 try {
                     $farmacia = Mapeo::farmaciaDesde(self::cuerpo($s));
                     self::coincideId($farmacia->id, $args['id']);
+
+                    $existente = $farmacias->buscar($farmacia->id);
+                    if (($existente !== null && !Permisos::puedeEditarFarmacia($usuario, $existente))
+                        || !Permisos::puedeEditarFarmacia($usuario, $farmacia)) {
+                        return Respuesta::error($r, 'No tienes permiso para editar farmacias de esa zona.', 403);
+                    }
+
                     $farmacias->guardar($farmacia);
 
                     return Respuesta::json($r, Mapeo::farmaciaA($farmacia));
@@ -88,20 +105,31 @@ final class Aplicacion
                 }
             });
 
-            $api->get('/farmacias/{id}/visitas', static function (Request $s, Response $r, array $args) use ($visitas): Response {
+            $api->get('/farmacias/{id}/visitas', static function (Request $s, Response $r, array $args) use ($farmacias, $visitas): Response {
                 if (!Uuid::esValido($args['id'])) {
                     return Respuesta::error($r, 'El id no es un UUID válido.', 422);
                 }
+                $usuario = self::usuarioDe($s);
+                $farmacia = $farmacias->buscar($args['id']);
+                if ($farmacia === null || !Permisos::puedeVerFarmacia($usuario, $farmacia)) {
+                    return Respuesta::error($r, 'La farmacia no existe.', 404);
+                }
 
-                return Respuesta::json($r, array_map(Mapeo::visitaA(...), $visitas->deFarmacia($args['id'])));
+                $visibles = array_filter(
+                    $visitas->deFarmacia($args['id']),
+                    static fn (Visit $v): bool => Permisos::puedeVerVisita($usuario, $v, $farmacia),
+                );
+
+                return Respuesta::json($r, array_map(Mapeo::visitaA(...), array_values($visibles)));
             });
 
-            $api->get('/visitas/{id}', static function (Request $s, Response $r, array $args) use ($visitas): Response {
+            $api->get('/visitas/{id}', static function (Request $s, Response $r, array $args) use ($farmacias, $visitas): Response {
                 if (!Uuid::esValido($args['id'])) {
                     return Respuesta::error($r, 'El id no es un UUID válido.', 422);
                 }
+                $usuario = self::usuarioDe($s);
                 $visita = $visitas->buscar($args['id']);
-                if ($visita === null) {
+                if ($visita === null || !Permisos::puedeVerVisita($usuario, $visita, $farmacias->buscar($visita->pharmacyId))) {
                     return Respuesta::error($r, 'La visita no existe.', 404);
                 }
 
@@ -109,12 +137,27 @@ final class Aplicacion
             });
 
             $api->put('/visitas/{id}', static function (Request $s, Response $r, array $args) use ($farmacias, $visitas): Response {
+                $usuario = self::usuarioDe($s);
                 try {
-                    $visita = Mapeo::visitaDesde(self::cuerpo($s));
+                    $existente = $visitas->buscar($args['id']);
+                    // El dueño de una visita existente no cambia; una visita nueva es de quien la registra.
+                    $visita = Mapeo::visitaDesde(self::cuerpo($s), $existente?->userId ?? $usuario['id']);
                     self::coincideId($visita->id, $args['id']);
-                    if ($farmacias->buscar($visita->pharmacyId) === null) {
+
+                    $farmacia = $farmacias->buscar($visita->pharmacyId);
+                    if ($farmacia === null) {
                         throw new InvalidArgumentException('La farmacia de la visita no existe.');
                     }
+
+                    $visitaVisible = $existente === null
+                        || Permisos::puedeVerVisita($usuario, $existente, $farmacias->buscar($existente->pharmacyId));
+                    if (!$visitaVisible) {
+                        return Respuesta::error($r, 'La visita no existe.', 404);
+                    }
+                    if (!Permisos::puedeEditarVisita($usuario, $existente, $farmacia)) {
+                        return Respuesta::error($r, 'No tienes permiso para editar esta visita.', 403);
+                    }
+
                     $visitas->guardar($visita);
 
                     return Respuesta::json($r, Mapeo::visitaA($visita));
@@ -125,6 +168,15 @@ final class Aplicacion
         })->add(new AutenticacionMiddleware($tokens, $app->getResponseFactory()));
 
         return $app;
+    }
+
+    /** @return array{id: string, rol: string, zona: ?string} */
+    private static function usuarioDe(Request $solicitud): array
+    {
+        /** @var array{id: string, rol: string, zona: ?string} $usuario */
+        $usuario = $solicitud->getAttribute(AutenticacionMiddleware::ATRIBUTO);
+
+        return $usuario;
     }
 
     /** @return array<string, mixed> */

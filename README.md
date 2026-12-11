@@ -42,7 +42,11 @@ API en PHP 8.4 con Slim 4 y PostgreSQL. Se despliega por FTP en el servidor de c
 - `POST /api/sesion` con `{"email": "...", "password": "..."}` devuelve un token JWT (válido 12 horas).
 - Las demás rutas de `/api` exigen el encabezado `Authorization: Bearer <token>`.
 - `JWT_SECRETO` en `.env` firma los tokens. Debe tener al menos 32 caracteres y ser distinto en PC y servidor.
-- Roles: `transferencista`, `supervisor`, `administrador`. Los filtros por zona y propietario llegan en el siguiente paso.
+- Roles y permisos (ver `src/Auth/Permisos.php`):
+  - `administrador`: ve y edita todo.
+  - `supervisor`: ve farmacias y visitas de su zona; no edita visitas.
+  - `transferencista`: edita farmacias de su zona; ve y edita solo sus visitas.
+- Las visitas anteriores a la migración `0003` no tienen dueño y solo las ve el administrador.
 
 ## Estructura
 

@@ -31,6 +31,17 @@ function afirmar(bool $condicion, string $mensaje): void
     echo "  ok - $mensaje\n";
 }
 
+/** Inicia sesión y devuelve el token. */
+function iniciar(App $app, string $correo, string $clave): string
+{
+    [$codigo, $sesion] = llamar($app, 'POST', '/api/sesion', ['email' => $correo, 'password' => $clave]);
+    if ($codigo !== 200) {
+        throw new RuntimeException("No se pudo iniciar sesión con $correo");
+    }
+
+    return $sesion['token'];
+}
+
 /** @return array{0: int, 1: mixed} código HTTP y cuerpo JSON decodificado */
 function llamar(App $app, string $metodo, string $ruta, ?array $cuerpo = null, ?string $token = null): array
 {
@@ -189,6 +200,102 @@ try {
     afirmar($codigo === 422, 'id que no es UUID responde 422 en GET');
     [$codigo] = llamar($app, 'GET', '/api/visitas/' . Uuid::nuevo(), null, $token);
     afirmar($codigo === 404, 'visita inexistente responde 404');
+
+    echo "Permisos por rol y zona:\n";
+    $farmaciaSur = [
+        'id' => Uuid::nuevo(),
+        'name' => 'Farmacia del sur',
+        'chain' => 'Independiente',
+        'zone' => 'sur',
+        'address' => '',
+        'manager' => '',
+        'priority' => 3,
+    ];
+    [$codigo] = llamar($app, 'PUT', '/api/farmacias/' . $farmaciaSur['id'], $farmaciaSur, $token);
+    afirmar($codigo === 200, 'administrador crea una farmacia de otra zona');
+
+    $transNorte = new Usuario(Uuid::nuevo(), 'tn-' . Uuid::nuevo() . '@ejemplo.test', 'Transferencista norte', password_hash($clavePrueba, PASSWORD_BCRYPT), 'transferencista', 'norte', true);
+    $transSur = new Usuario(Uuid::nuevo(), 'ts-' . Uuid::nuevo() . '@ejemplo.test', 'Transferencista sur', password_hash($clavePrueba, PASSWORD_BCRYPT), 'transferencista', 'sur', true);
+    $supNorte = new Usuario(Uuid::nuevo(), 'sn-' . Uuid::nuevo() . '@ejemplo.test', 'Supervisor norte', password_hash($clavePrueba, PASSWORD_BCRYPT), 'supervisor', 'norte', true);
+    foreach ([$transNorte, $transSur, $supNorte] as $otro) {
+        $usuarios->guardar($otro);
+    }
+    $tn = iniciar($app, $transNorte->email, $clavePrueba);
+    $ts = iniciar($app, $transSur->email, $clavePrueba);
+    $sn = iniciar($app, $supNorte->email, $clavePrueba);
+
+    [$codigo, $listaTn] = llamar($app, 'GET', '/api/farmacias', null, $tn);
+    $idsTn = array_column($listaTn, 'id');
+    afirmar($codigo === 200 && in_array($farmaciaId, $idsTn, true) && !in_array($farmaciaSur['id'], $idsTn, true), 'transferencista norte solo ve farmacias de norte');
+    [, $listaTs] = llamar($app, 'GET', '/api/farmacias', null, $ts);
+    afirmar(!in_array($farmaciaId, array_column($listaTs, 'id'), true), 'transferencista sur no ve farmacias de norte');
+    [, $listaSn] = llamar($app, 'GET', '/api/farmacias', null, $sn);
+    afirmar(in_array($farmaciaId, array_column($listaSn, 'id'), true) && !in_array($farmaciaSur['id'], array_column($listaSn, 'id'), true), 'supervisor norte ve solo su zona');
+
+    [$codigo] = llamar($app, 'PUT', '/api/farmacias/' . $farmaciaSur['id'], $farmaciaSur, $tn);
+    afirmar($codigo === 403, 'transferencista no edita farmacias de otra zona');
+    [$codigo] = llamar($app, 'PUT', "/api/farmacias/$farmaciaId", array_merge($farmacia, ['zone' => 'sur']), $tn);
+    afirmar($codigo === 403, 'transferencista no puede mover una farmacia a otra zona');
+    [$codigo] = llamar($app, 'PUT', "/api/farmacias/$farmaciaId", array_merge($farmacia, ['zone' => 'norte']), $tn);
+    afirmar($codigo === 200, 'transferencista edita farmacias de su zona');
+    [$codigo] = llamar($app, 'PUT', "/api/farmacias/$farmaciaId", array_merge($farmacia, ['zone' => 'norte']), $sn);
+    afirmar($codigo === 403, 'supervisor no edita farmacias');
+
+    $visitaTn = [
+        'id' => Uuid::nuevo(),
+        'pharmacy_id' => $farmaciaId,
+        'arrival_at' => '2026-12-05T13:00:00Z',
+        'departure_at' => null,
+        'finalized' => false,
+        'competitors' => '',
+        'notes' => '',
+        'training_notes' => '',
+        'check_in' => null,
+        'check_out' => null,
+        'tracking_consent' => false,
+        'signer_name' => '',
+        'signature_key' => null,
+        'products' => [],
+        'transfers' => [],
+        'promotions' => [],
+        'photos' => [],
+        'track' => [],
+    ];
+    [$codigo] = llamar($app, 'PUT', '/api/visitas/' . $visitaTn['id'], $visitaTn, $tn);
+    afirmar($codigo === 200, 'transferencista norte registra una visita en su zona');
+
+    $visitaTs = $visitaTn;
+    $visitaTs['id'] = Uuid::nuevo();
+    [$codigo] = llamar($app, 'PUT', '/api/visitas/' . $visitaTs['id'], $visitaTs, $ts);
+    afirmar($codigo === 403, 'transferencista sur no registra visitas en una farmacia de norte');
+
+    [$codigo] = llamar($app, 'GET', '/api/visitas/' . $visitaTn['id'], null, $tn);
+    afirmar($codigo === 200, 'el dueño ve su visita');
+    [$codigo] = llamar($app, 'GET', '/api/visitas/' . $visitaTn['id'], null, $ts);
+    afirmar($codigo === 404, 'otro transferencista no ve la visita ajena (404)');
+    [$codigo] = llamar($app, 'GET', '/api/visitas/' . $visitaTn['id'], null, $sn);
+    afirmar($codigo === 200, 'supervisor de la zona ve la visita');
+    [$codigo] = llamar($app, 'PUT', '/api/visitas/' . $visitaTn['id'], $visitaTn, $sn);
+    afirmar($codigo === 403, 'supervisor no edita visitas');
+    [$codigo] = llamar($app, 'PUT', '/api/visitas/' . $visitaTn['id'], array_merge($visitaTn, ['notes' => 'Intento ajeno']), $ts);
+    afirmar($codigo === 404, 'otro transferencista no edita la visita ajena (404)');
+
+    [$codigo] = llamar($app, 'PUT', "/api/visitas/$visitaId", $visita, $tn);
+    afirmar($codigo === 404, 'transferencista no ve ni edita visitas creadas por otro (404)');
+    [$codigo, $visitasTn] = llamar($app, 'GET', "/api/farmacias/$farmaciaId/visitas", null, $tn);
+    afirmar($codigo === 200 && array_column($visitasTn, 'id') === [$visitaTn['id']], 'lista de visitas del transferencista solo trae las suyas');
+    [$codigo, $visitasSn] = llamar($app, 'GET', "/api/farmacias/$farmaciaId/visitas", null, $sn);
+    afirmar($codigo === 200 && count($visitasSn) === 2, 'lista del supervisor trae todas las visitas de su zona');
+    [$codigo] = llamar($app, 'GET', "/api/farmacias/$farmaciaId/visitas", null, $ts);
+    afirmar($codigo === 404, 'farmacia de otra zona no se lista para el transferencista sur (404)');
+
+    [$codigo] = llamar($app, 'PUT', '/api/visitas/' . $visitaTn['id'], array_merge($visitaTn, ['notes' => 'Actualizada']), $tn);
+    afirmar($codigo === 200, 'el dueño actualiza su visita');
+    [$codigo] = llamar($app, 'GET', '/api/visitas/' . $visitaTn['id'], null, $ts);
+    afirmar($codigo === 404, 'tras actualizar, la visita sigue siendo del mismo dueño');
+
+    [$codigo] = llamar($app, 'GET', '/api/farmacias', null, 'token-inventado');
+    afirmar($codigo === 401, 'sin token válido no se listan farmacias');
 
     $pdo->rollBack();
     echo "Todas las pruebas de rutas pasaron. Datos de prueba revertidos.\n";

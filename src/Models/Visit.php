@@ -30,6 +30,7 @@ final readonly class Visit
         public bool $trackingConsent,
         public string $signerName,
         public ?string $signatureKey,
+        public ?string $userId = null,
         public array $products = [],
         public array $transfers = [],
         public array $promotions = [],
