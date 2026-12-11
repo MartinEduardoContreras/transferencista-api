@@ -34,6 +34,13 @@ final class PdoUsuarioRepository implements UsuarioRepository
         return $fila === false ? null : self::desdeFila($fila);
     }
 
+    public function todos(): array
+    {
+        $filas = $this->pdo->query('SELECT ' . self::COLUMNAS . ' FROM users ORDER BY name')->fetchAll();
+
+        return array_map(self::desdeFila(...), $filas);
+    }
+
     public function guardar(Usuario $usuario): void
     {
         $consulta = $this->pdo->prepare(

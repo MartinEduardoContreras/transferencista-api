@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http;
 
+use App\Admin\Panel;
 use App\Auth\Permisos;
 use App\Auth\Tokens;
 use App\Models\Pharmacy;
@@ -166,6 +167,9 @@ final class Aplicacion
                 }
             });
         })->add(new AutenticacionMiddleware($tokens, $app->getResponseFactory()));
+
+        // Panel de administración en HTML (/admin), con su propia sesión por cookie.
+        Panel::registrar($app, $farmacias, $usuarios, $tokens);
 
         return $app;
     }

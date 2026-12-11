@@ -13,5 +13,8 @@ interface UsuarioRepository
 
     public function buscar(string $id): ?Usuario;
 
+    /** @return list<Usuario> */
+    public function todos(): array;
+
     public function guardar(Usuario $usuario): void;
 }

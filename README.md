@@ -37,6 +37,20 @@ API en PHP 8.4 con Slim 4 y PostgreSQL. Se despliega por FTP en el servidor de c
    php bin\crear_usuario.php admin@tuempresa.com "Nombre" administrador
    ```
 
+## Panel de administración
+
+Está en `/admin` y solo entran usuarios con rol `administrador`. Para probarlo en tu PC:
+
+```powershell
+php -S localhost:8080 -t public
+```
+
+Luego abre `http://localhost:8080/admin/login`.
+
+Desde el panel se crean usuarios (la contraseña temporal se muestra una vez), se activan o desactivan, y se crean y editan farmacias. Los formularios llevan token CSRF. La sesión del panel es la cookie `admin_sesion` (HttpOnly, SameSite=Strict, 12 horas).
+
+Pendiente: el cierre de sesión solo borra la cookie; el token sigue siendo válido hasta que venza. No hay límite de intentos en el inicio de sesión.
+
 ## Autenticación
 
 - `POST /api/sesion` con `{"email": "...", "password": "..."}` devuelve un token JWT (válido 12 horas).
