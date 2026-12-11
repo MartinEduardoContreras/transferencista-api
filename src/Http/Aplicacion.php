@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http;
 
 use App\Admin\Panel;
+use App\Auth\LimiteLogin;
 use App\Auth\Permisos;
 use App\Auth\Tokens;
 use App\Models\Pharmacy;
@@ -53,17 +54,29 @@ final class Aplicacion
             return Respuesta::json($respuesta, ['estado' => 'ok', 'version_php' => PHP_VERSION]);
         });
 
-        $app->post('/api/sesion', static function (Request $s, Response $r) use ($usuarios, $tokens): Response {
+        $limite = new LimiteLogin($usuarios);
+
+        $app->post('/api/sesion', static function (Request $s, Response $r) use ($usuarios, $tokens, $limite): Response {
             try {
                 $datos = self::cuerpo($s);
                 $correo = is_string($datos['email'] ?? null) ? $datos['email'] : '';
                 $clave = is_string($datos['password'] ?? null) ? $datos['password'] : '';
+
+                $ip = (string) ($s->getServerParams()['REMOTE_ADDR'] ?? '');
+                if ($limite->bloqueado($correo, $ip)) {
+                    return Respuesta::error($r, 'Demasiados intentos fallidos. Espera unos minutos e inténtalo de nuevo.', 429);
+                }
+
                 $usuario = $usuarios->buscarPorEmail($correo);
 
                 // Mismo mensaje para correo inexistente y contraseña incorrecta.
                 if ($usuario === null || !$usuario->activo || !password_verify($clave, $usuario->passwordHash)) {
+                    $limite->registrarFallo($correo, $ip);
+
                     return Respuesta::error($r, 'Correo o contraseña incorrectos.', 401);
                 }
+
+                $limite->registrarExito($correo);
 
                 return Respuesta::json($r, [
                     'token' => $tokens->emitir($usuario),
@@ -166,7 +179,7 @@ final class Aplicacion
                     return Respuesta::error($r, $error->getMessage(), 422);
                 }
             });
-        })->add(new AutenticacionMiddleware($tokens, $app->getResponseFactory()));
+        })->add(new AutenticacionMiddleware($tokens, $usuarios, $app->getResponseFactory()));
 
         // Panel de administración en HTML (/admin), con su propia sesión por cookie.
         Panel::registrar($app, $farmacias, $usuarios, $tokens);

@@ -32,6 +32,7 @@ final class Tokens
             'sub' => $usuario->id,
             'rol' => $usuario->rol,
             'zona' => $usuario->zona,
+            'ver' => $usuario->sesionVersion,
             'iat' => $ahora,
             'exp' => $ahora + self::DURACION_SEGUNDOS,
         ], $this->secreto, self::ALGORITMO);
@@ -43,7 +44,7 @@ final class Tokens
     }
 
     /**
-     * @return array{id: string, rol: string, zona: ?string}
+     * @return array{id: string, rol: string, zona: ?string, version: int}
      * @throws UnexpectedValueException si el token no es válido o ya venció
      */
     public function verificar(string $token): array
@@ -51,7 +52,7 @@ final class Tokens
         /** @var stdClass $datos */
         $datos = JWT::decode($token, new Key($this->secreto, self::ALGORITMO));
 
-        if (!isset($datos->sub, $datos->rol) || !is_string($datos->sub) || !is_string($datos->rol)) {
+        if (!isset($datos->sub, $datos->rol, $datos->ver) || !is_string($datos->sub) || !is_string($datos->rol) || !is_int($datos->ver)) {
             throw new UnexpectedValueException('El token no tiene los datos del usuario.');
         }
 
@@ -59,6 +60,7 @@ final class Tokens
             'id' => $datos->sub,
             'rol' => $datos->rol,
             'zona' => isset($datos->zona) && is_string($datos->zona) ? $datos->zona : null,
+            'version' => $datos->ver,
         ];
     }
 }

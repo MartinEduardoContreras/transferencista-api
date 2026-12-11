@@ -36,10 +36,13 @@ function afirmar(bool $condicion, string $mensaje): void
  * @param array<string, string> $cookies
  * @return array{0: int, 1: array<string, string>, 2: string} código, cabeceras y cuerpo
  */
-function pedir(App $app, string $metodo, string $ruta, array $formulario = [], array $cookies = [], ?string $json = null): array
+function pedir(App $app, string $metodo, string $ruta, array $formulario = [], array $cookies = [], ?string $json = null, ?string $bearer = null): array
 {
     $solicitud = (new ServerRequestFactory())->createServerRequest($metodo, $ruta)
         ->withCookieParams($cookies);
+    if ($bearer !== null) {
+        $solicitud = $solicitud->withHeader('Authorization', 'Bearer ' . $bearer);
+    }
 
     if ($json !== null) {
         $solicitud = $solicitud->withHeader('Content-Type', 'application/json')
@@ -174,8 +177,17 @@ try {
     afirmar($codigo === 404, 'farmacia inexistente responde 404');
 
     echo "Cierre de sesión:\n";
+    [, , $cuerpoApi] = pedir($app, 'POST', '/api/sesion', [], [], json_encode(['email' => $admin->email, 'password' => $clave], JSON_THROW_ON_ERROR));
+    $tokenApi = json_decode($cuerpoApi, true)['token'];
+    [$codigo] = pedir($app, 'GET', '/api/farmacias', [], [], null, $tokenApi);
+    afirmar($codigo === 200, 'el token de la API del administrador funciona antes de salir');
+
     [$codigo, $cabecerasSalida] = pedir($app, 'POST', '/admin/salir', ['csrf' => $csrf], $cookies);
     afirmar($codigo === 303 && str_contains($cabecerasSalida['set-cookie'] ?? '', 'Max-Age=0'), 'salir borra la cookie de sesión');
+    [$codigo] = pedir($app, 'GET', '/admin', [], $cookies);
+    afirmar($codigo === 303, 'la cookie de la sesión cerrada ya no da acceso al panel');
+    [$codigo] = pedir($app, 'GET', '/api/farmacias', [], [], null, $tokenApi);
+    afirmar($codigo === 401, 'cerrar sesión en el panel también invalida los tokens de la API');
 
     $pdo->rollBack();
     echo "Todas las pruebas del panel pasaron. Datos de prueba revertidos.\n";

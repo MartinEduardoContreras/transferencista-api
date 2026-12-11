@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Admin;
 
+use App\Auth\LimiteLogin;
 use App\Auth\Tokens;
 use App\Http\Mapeo;
 use App\Models\Usuario;
@@ -43,19 +44,33 @@ final class Panel
             return $vista->render($r, 'login', ['titulo' => 'Entrar', 'error' => null]);
         });
 
-        $app->post('/admin/login', static function (Request $s, Response $r) use ($vista, $usuarios, $tokens): Response {
+        $limite = new LimiteLogin($usuarios);
+
+        $app->post('/admin/login', static function (Request $s, Response $r) use ($vista, $usuarios, $tokens, $limite): Response {
             $datos = (array) $s->getParsedBody();
             $correo = is_string($datos['email'] ?? null) ? $datos['email'] : '';
             $clave = is_string($datos['password'] ?? null) ? $datos['password'] : '';
-            $usuario = $usuarios->buscarPorEmail($correo);
 
+            $ip = (string) ($s->getServerParams()['REMOTE_ADDR'] ?? '');
+            if ($limite->bloqueado($correo, $ip)) {
+                return $vista->render($r, 'login', [
+                    'titulo' => 'Entrar',
+                    'error' => 'Demasiados intentos fallidos. Espera unos minutos e inténtalo de nuevo.',
+                ], 429);
+            }
+
+            $usuario = $usuarios->buscarPorEmail($correo);
             if ($usuario === null || !$usuario->activo || $usuario->rol !== 'administrador'
                 || !password_verify($clave, $usuario->passwordHash)) {
+                $limite->registrarFallo($correo, $ip);
+
                 return $vista->render($r, 'login', [
                     'titulo' => 'Entrar',
                     'error' => 'Correo o contraseña incorrectos, o la cuenta no es de administrador.',
                 ], 401);
             }
+
+            $limite->registrarExito($correo);
 
             return $r->withHeader('Set-Cookie', self::cookie($tokens->emitir($usuario), $tokens->duracionSegundos(), $s))
                 ->withHeader('Location', '/admin')
@@ -64,7 +79,11 @@ final class Panel
 
         // ---------- Protegidas ----------
 
-        $app->post('/admin/salir', static function (Request $s, Response $r): Response {
+        // Invalida todos los tokens del administrador (también los de la app), no solo la cookie.
+        $app->post('/admin/salir', static function (Request $s, Response $r) use ($usuarios): Response {
+            $admin = $s->getAttribute(AdminSesionMiddleware::ATRIBUTO_ADMIN);
+            $usuarios->invalidarSesiones($admin->id);
+
             return $r->withHeader('Set-Cookie', self::cookie('', 0, $s))
                 ->withHeader('Location', '/admin/login')
                 ->withStatus(303);

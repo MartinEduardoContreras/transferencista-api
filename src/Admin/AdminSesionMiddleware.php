@@ -44,7 +44,8 @@ final class AdminSesionMiddleware implements MiddlewareInterface
         }
 
         $usuario = $this->usuarios->buscar($datos['id']);
-        if ($usuario === null || !$usuario->activo || $usuario->rol !== 'administrador') {
+        if ($usuario === null || !$usuario->activo || $usuario->rol !== 'administrador'
+            || $usuario->sesionVersion !== $datos['version']) {
             return $this->redirigirALogin();
         }
 

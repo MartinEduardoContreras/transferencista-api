@@ -49,7 +49,9 @@ Luego abre `http://localhost:8080/admin/login`.
 
 Desde el panel se crean usuarios (la contraseña temporal se muestra una vez), se activan o desactivan, y se crean y editan farmacias. Los formularios llevan token CSRF. La sesión del panel es la cookie `admin_sesion` (HttpOnly, SameSite=Strict, 12 horas).
 
-Pendiente: el cierre de sesión solo borra la cookie; el token sigue siendo válido hasta que venza. No hay límite de intentos en el inicio de sesión.
+El cierre de sesión invalida todos los tokens del administrador, también los de la API. Lo mismo pasa al desactivar a un usuario: pierde el acceso de inmediato.
+
+El inicio de sesión (API y panel) se bloquea 15 minutos tras 5 intentos fallidos con el mismo correo, o tras 20 fallos desde la misma IP. El umbral por IP es más alto para no castigar a varias personas detrás de la misma conexión.
 
 ## Autenticación
 
@@ -61,6 +63,7 @@ Pendiente: el cierre de sesión solo borra la cookie; el token sigue siendo vál
   - `supervisor`: ve farmacias y visitas de su zona; no edita visitas.
   - `transferencista`: edita farmacias de su zona; ve y edita solo sus visitas.
 - Las visitas anteriores a la migración `0003` no tienen dueño y solo las ve el administrador.
+- Cada petición revisa en la base que el usuario siga activo y que su versión de sesión (`sesion_version`) coincida con el token.
 
 ## Estructura
 

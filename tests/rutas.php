@@ -8,6 +8,7 @@ declare(strict_types=1);
 
 require __DIR__ . '/../vendor/autoload.php';
 
+use App\Auth\LimiteLogin;
 use App\Auth\Tokens;
 use App\Database\Connection;
 use App\Database\Migrator;
@@ -43,9 +44,9 @@ function iniciar(App $app, string $correo, string $clave): string
 }
 
 /** @return array{0: int, 1: mixed} código HTTP y cuerpo JSON decodificado */
-function llamar(App $app, string $metodo, string $ruta, ?array $cuerpo = null, ?string $token = null): array
+function llamar(App $app, string $metodo, string $ruta, ?array $cuerpo = null, ?string $token = null, ?string $ip = null): array
 {
-    $solicitud = (new ServerRequestFactory())->createServerRequest($metodo, $ruta)
+    $solicitud = (new ServerRequestFactory())->createServerRequest($metodo, $ruta, ['REMOTE_ADDR' => $ip ?? ''])
         ->withHeader('Accept', 'application/json');
 
     if ($token !== null) {
@@ -296,6 +297,46 @@ try {
 
     [$codigo] = llamar($app, 'GET', '/api/farmacias', null, 'token-inventado');
     afirmar($codigo === 401, 'sin token válido no se listan farmacias');
+
+    echo "Revocación y límite de intentos:\n";
+    $correoRev = 'rev-' . Uuid::nuevo() . '@ejemplo.test';
+    $usuarios->guardar(new Usuario(Uuid::nuevo(), $correoRev, 'Revocable', password_hash($clavePrueba, PASSWORD_BCRYPT), 'transferencista', 'norte', true));
+    [, $sesionRev] = llamar($app, 'POST', '/api/sesion', ['email' => $correoRev, 'password' => $clavePrueba]);
+    $tokenRev = $sesionRev['token'];
+    [$codigo] = llamar($app, 'GET', '/api/farmacias', null, $tokenRev);
+    afirmar($codigo === 200, 'el token recién emitido funciona');
+
+    $revisado = $usuarios->buscarPorEmail($correoRev);
+    $usuarios->guardar(new Usuario($revisado->id, $correoRev, 'Revocable', $revisado->passwordHash, 'transferencista', 'norte', false));
+    [$codigo] = llamar($app, 'GET', '/api/farmacias', null, $tokenRev);
+    afirmar($codigo === 401, 'desactivar al usuario invalida su token vigente');
+
+    $correoCierre = 'cierre-' . Uuid::nuevo() . '@ejemplo.test';
+    $cierre = new Usuario(Uuid::nuevo(), $correoCierre, 'Cierre', password_hash($clavePrueba, PASSWORD_BCRYPT), 'transferencista', 'norte', true);
+    $usuarios->guardar($cierre);
+    [, $sesionCierre] = llamar($app, 'POST', '/api/sesion', ['email' => $correoCierre, 'password' => $clavePrueba]);
+    $usuarios->invalidarSesiones($cierre->id);
+    [$codigo] = llamar($app, 'GET', '/api/farmacias', null, $sesionCierre['token']);
+    afirmar($codigo === 401, 'invalidar sesiones revoca los tokens emitidos antes');
+
+    $correoBloq = 'bloq-' . Uuid::nuevo() . '@ejemplo.test';
+    $usuarios->guardar(new Usuario(Uuid::nuevo(), $correoBloq, 'Bloqueable', password_hash($clavePrueba, PASSWORD_BCRYPT), 'transferencista', 'norte', true));
+    for ($intento = 1; $intento <= LimiteLogin::MAX_FALLOS_CORREO; $intento++) {
+        llamar($app, 'POST', '/api/sesion', ['email' => $correoBloq, 'password' => 'mala-clave']);
+    }
+    [$codigo] = llamar($app, 'POST', '/api/sesion', ['email' => $correoBloq, 'password' => $clavePrueba]);
+    afirmar($codigo === 429, 'tras los intentos fallidos, ni la contraseña correcta entra (429)');
+
+    $ipAtacante = '10.99.1.' . random_int(1, 200);
+    for ($intento = 1; $intento <= LimiteLogin::MAX_FALLOS_IP; $intento++) {
+        llamar($app, 'POST', '/api/sesion', ['email' => "atacante$intento-" . Uuid::nuevo() . '@ejemplo.test', 'password' => 'x'], null, $ipAtacante);
+    }
+    $correoIp = 'ip-' . Uuid::nuevo() . '@ejemplo.test';
+    $usuarios->guardar(new Usuario(Uuid::nuevo(), $correoIp, 'Por IP', password_hash($clavePrueba, PASSWORD_BCRYPT), 'transferencista', 'norte', true));
+    [$codigo] = llamar($app, 'POST', '/api/sesion', ['email' => $correoIp, 'password' => $clavePrueba], null, $ipAtacante);
+    afirmar($codigo === 429, 'tras muchos fallos desde una IP, esa IP queda bloqueada aunque el correo sea válido');
+    [$codigo] = llamar($app, 'POST', '/api/sesion', ['email' => $correoIp, 'password' => $clavePrueba], null, '10.98.1.1');
+    afirmar($codigo === 200, 'otra IP sigue pudiendo entrar con el mismo correo');
 
     $pdo->rollBack();
     echo "Todas las pruebas de rutas pasaron. Datos de prueba revertidos.\n";
