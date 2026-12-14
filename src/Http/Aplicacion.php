@@ -5,22 +5,28 @@ declare(strict_types=1);
 namespace App\Http;
 
 use App\Admin\Panel;
+use App\Archivos\AlmacenArchivos;
 use App\Auth\LimiteLogin;
 use App\Auth\Permisos;
 use App\Auth\Tokens;
 use App\Models\Pharmacy;
 use App\Models\Visit;
+use App\Repositories\ArchivoRepository;
+use App\Repositories\PdoArchivoRepository;
 use App\Repositories\PdoPharmacyRepository;
 use App\Repositories\PdoUsuarioRepository;
 use App\Repositories\PdoVisitRepository;
 use App\Repositories\PharmacyRepository;
 use App\Repositories\UsuarioRepository;
 use App\Repositories\VisitRepository;
+use App\Support\Env;
 use App\Support\Uuid;
+use finfo;
 use InvalidArgumentException;
 use PDO;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
+use Psr\Http\Message\UploadedFileInterface;
 use Slim\App;
 use Slim\Factory\AppFactory;
 use Slim\Routing\RouteCollectorProxy;
@@ -30,11 +36,15 @@ final class Aplicacion
 {
     public static function crear(PDO $pdo, string $secretoJwt): App
     {
+        $directorio = Env::get('ARCHIVOS_DIR', dirname(__DIR__, 2) . '/almacen/archivos');
+
         return self::montar(
             new PdoPharmacyRepository($pdo),
             new PdoVisitRepository($pdo),
             new PdoUsuarioRepository($pdo),
             new Tokens($secretoJwt),
+            new PdoArchivoRepository($pdo),
+            new AlmacenArchivos($directorio),
         );
     }
 
@@ -43,6 +53,8 @@ final class Aplicacion
         VisitRepository $visitas,
         UsuarioRepository $usuarios,
         Tokens $tokens,
+        ArchivoRepository $archivos,
+        AlmacenArchivos $almacen,
     ): App {
         $app = AppFactory::create();
         $app->addBodyParsingMiddleware();
@@ -88,7 +100,7 @@ final class Aplicacion
             }
         });
 
-        $app->group('/api', function (RouteCollectorProxy $api) use ($farmacias, $visitas): void {
+        $app->group('/api', function (RouteCollectorProxy $api) use ($farmacias, $visitas, $archivos, $almacen): void {
             $api->get('/farmacias', static function (Request $s, Response $r) use ($farmacias): Response {
                 $usuario = self::usuarioDe($s);
                 $visibles = array_filter(
@@ -164,7 +176,7 @@ final class Aplicacion
                 return Respuesta::json($r, Mapeo::visitaA($visita));
             });
 
-            $api->put('/visitas/{id}', static function (Request $s, Response $r, array $args) use ($farmacias, $visitas): Response {
+            $api->put('/visitas/{id}', static function (Request $s, Response $r, array $args) use ($farmacias, $visitas, $archivos): Response {
                 $usuario = self::usuarioDe($s);
                 try {
                     $existente = $visitas->buscar($args['id']);
@@ -186,12 +198,63 @@ final class Aplicacion
                         return Respuesta::error($r, 'No tienes permiso para editar esta visita.', 403);
                     }
 
+                    self::verificarArchivos($visita, $usuario, $archivos);
+
                     $visitas->guardar($visita);
 
                     return Respuesta::json($r, Mapeo::visitaA($visita));
                 } catch (InvalidArgumentException $error) {
                     return Respuesta::error($r, $error->getMessage(), 422);
                 }
+            });
+
+            // Sube una foto (JPG o PNG) o una firma. Devuelve la clave que la visita debe referenciar.
+            $api->post('/archivos', static function (Request $s, Response $r) use ($archivos, $almacen): Response {
+                $usuario = self::usuarioDe($s);
+                $datos = $s->getParsedBody();
+                $tipo = is_array($datos) && is_string($datos['tipo'] ?? null) ? $datos['tipo'] : '';
+                if (!in_array($tipo, ['foto', 'firma'], true)) {
+                    return Respuesta::error($r, 'El tipo debe ser foto o firma.', 422);
+                }
+
+                $archivo = $s->getUploadedFiles()['archivo'] ?? null;
+                if (!$archivo instanceof UploadedFileInterface || $archivo->getError() !== UPLOAD_ERR_OK) {
+                    return Respuesta::error($r, 'Falta el archivo.', 422);
+                }
+
+                $contenido = (string) $archivo->getStream();
+                if (strlen($contenido) === 0 || strlen($contenido) > AlmacenArchivos::TAMANO_MAXIMO) {
+                    return Respuesta::error($r, 'El archivo debe pesar entre 1 byte y 5 MB.', 422);
+                }
+
+                $mime = (new finfo(FILEINFO_MIME_TYPE))->buffer($contenido) ?: '';
+                if (!isset(AlmacenArchivos::TIPOS_PERMITIDOS[$mime])) {
+                    return Respuesta::error($r, 'Solo se permiten archivos JPG o PNG.', 422);
+                }
+
+                $clave = $almacen->guardar($contenido, $mime);
+                $archivos->registrar($clave, $usuario['id'], $tipo, $mime, strlen($contenido));
+
+                return Respuesta::json($r, ['clave' => $clave, 'tipo' => $tipo, 'mime' => $mime], 201);
+            });
+
+            // Devuelve el contenido de un archivo: solo a quien lo subió o a un administrador.
+            $api->get('/archivos/{clave}', static function (Request $s, Response $r, array $args) use ($archivos, $almacen): Response {
+                $usuario = self::usuarioDe($s);
+                $registro = AlmacenArchivos::claveValida($args['clave']) ? $archivos->buscar($args['clave']) : null;
+                $contenido = $registro === null ? null : $almacen->leer($args['clave']);
+
+                $puedeLeer = $registro !== null
+                    && (strtolower($registro['usuario_id']) === strtolower($usuario['id']) || $usuario['rol'] === 'administrador');
+                if (!$puedeLeer || $contenido === null) {
+                    return Respuesta::error($r, 'El archivo no existe.', 404);
+                }
+
+                $r->getBody()->write($contenido);
+
+                return $r->withHeader('Content-Type', $registro['mime'])
+                    ->withHeader('Cache-Control', 'private, max-age=3600')
+                    ->withStatus(200);
             });
         })->add(new AutenticacionMiddleware($tokens, $usuarios, $app->getResponseFactory()));
 
@@ -219,6 +282,34 @@ final class Aplicacion
         }
 
         return $datos;
+    }
+
+    /**
+     * Cada foto y firma de la visita debe ser un archivo ya subido por este usuario, del tipo correcto.
+     *
+     * @param array{id: string, rol: string, zona: ?string} $usuario
+     */
+    private static function verificarArchivos(Visit $visita, array $usuario, ArchivoRepository $archivos): void
+    {
+        foreach ($visita->photos as $foto) {
+            if ($foto->storageKey !== null) {
+                self::verificarArchivo($foto->storageKey, 'foto', $usuario, $archivos);
+            }
+        }
+
+        if ($visita->signatureKey !== null) {
+            self::verificarArchivo($visita->signatureKey, 'firma', $usuario, $archivos);
+        }
+    }
+
+    /** @param array{id: string, rol: string, zona: ?string} $usuario */
+    private static function verificarArchivo(string $clave, string $tipo, array $usuario, ArchivoRepository $archivos): void
+    {
+        $registro = AlmacenArchivos::claveValida($clave) ? $archivos->buscar($clave) : null;
+        if ($registro === null || $registro['tipo'] !== $tipo
+            || strtolower($registro['usuario_id']) !== strtolower($usuario['id'])) {
+            throw new InvalidArgumentException("El archivo de $tipo no existe o no fue subido por este usuario.");
+        }
     }
 
     private static function coincideId(string $idCuerpo, string $idRuta): void

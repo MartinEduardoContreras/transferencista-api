@@ -8,6 +8,7 @@ declare(strict_types=1);
 
 require __DIR__ . '/../vendor/autoload.php';
 
+use App\Archivos\AlmacenArchivos;
 use App\Auth\LimiteLogin;
 use App\Auth\Tokens;
 use App\Database\Connection;
@@ -21,6 +22,7 @@ use Firebase\JWT\JWT;
 use Slim\App;
 use Slim\Psr7\Factory\ServerRequestFactory;
 use Slim\Psr7\Factory\StreamFactory;
+use Slim\Psr7\UploadedFile;
 
 Env::cargar(__DIR__ . '/../.env');
 
@@ -63,6 +65,25 @@ function llamar(App $app, string $metodo, string $ruta, ?array $cuerpo = null, ?
     return [$respuesta->getStatusCode(), json_decode((string) $respuesta->getBody(), true)];
 }
 
+/** Sube un archivo en multipart y devuelve código, cuerpo JSON y la respuesta. */
+function subir(App $app, string $contenido, string $tipo, ?string $token): array
+{
+    $archivo = new UploadedFile((new StreamFactory())->createStream($contenido), 'archivo.png', 'image/png', strlen($contenido), UPLOAD_ERR_OK);
+    $solicitud = (new ServerRequestFactory())->createServerRequest('POST', '/api/archivos', ['REMOTE_ADDR' => ''])
+        ->withHeader('Accept', 'application/json')
+        ->withUploadedFiles(['archivo' => $archivo])
+        ->withParsedBody(['tipo' => $tipo]);
+
+    if ($token !== null) {
+        $solicitud = $solicitud->withHeader('Authorization', 'Bearer ' . $token);
+    }
+
+    $respuesta = $app->handle($solicitud);
+
+    return [$respuesta->getStatusCode(), json_decode((string) $respuesta->getBody(), true)];
+}
+
+$archivosCreados = [];
 $secreto = Env::get('JWT_SECRETO');
 if (strlen($secreto) < 32) {
     fwrite(STDERR, "Falta JWT_SECRETO (mínimo 32 caracteres) en .env\n");
@@ -354,10 +375,79 @@ try {
     [$codigo] = llamar($app, 'POST', '/api/sesion', ['email' => $correoIp, 'password' => $clavePrueba], null, '10.98.1.1');
     afirmar($codigo === 200, 'otra IP sigue pudiendo entrar con el mismo correo');
 
+    echo "Archivos (fotos y firmas):\n";
+    $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==');
+    [$codigo, $subida] = subir($app, $png, 'foto', $token);
+    afirmar($codigo === 201 && AlmacenArchivos::claveValida($subida['clave']) && $subida['mime'] === 'image/png', 'subir PNG responde 201 con la clave');
+    $clavePng = $subida['clave'];
+    $archivosCreados[] = $clavePng;
+
+    [$codigo, $subida] = subir($app, $png, 'firma', $token);
+    $claveFirma = $subida['clave'];
+    $archivosCreados[] = $claveFirma;
+    afirmar($codigo === 201, 'subir firma responde 201');
+
+    [$codigo] = subir($app, 'texto plano, no es imagen', 'foto', $token);
+    afirmar($codigo === 422, 'un archivo que no es JPG ni PNG responde 422');
+    [$codigo] = subir($app, $png, 'otro', $token);
+    afirmar($codigo === 422, 'tipo distinto de foto o firma responde 422');
+    [$codigo] = subir($app, $png, 'foto', null);
+    afirmar($codigo === 401, 'subir sin token responde 401');
+
+    /** Copia de la visita de prueba con ids propios en sus detalles (los ids no pueden repetirse entre visitas). */
+    $copiaDeVisita = static function () use ($visita): array {
+        $copia = $visita;
+        $copia['id'] = Uuid::nuevo();
+        $copia['transfers'][0]['id'] = Uuid::nuevo();
+        $copia['promotions'][0]['id'] = Uuid::nuevo();
+        $copia['photos'][0]['id'] = Uuid::nuevo();
+        $copia['track'][0]['id'] = Uuid::nuevo();
+
+        return $copia;
+    };
+
+    $visitaConArchivos = $copiaDeVisita();
+    $visitaConArchivos['photos'][0]['storage_key'] = $clavePng;
+    $visitaConArchivos['signature_key'] = $claveFirma;
+    [$codigo, $guardada] = llamar($app, 'PUT', '/api/visitas/' . $visitaConArchivos['id'], $visitaConArchivos, $token);
+    afirmar($codigo === 200 && $guardada['signature_key'] === $claveFirma, 'visita con foto y firma subidas se guarda');
+
+    $conClaveInexistente = $visitaConArchivos;
+    $conClaveInexistente['photos'][0]['storage_key'] = Uuid::nuevo() . '.png';
+    [$codigo] = llamar($app, 'PUT', '/api/visitas/' . $visitaConArchivos['id'], $conClaveInexistente, $token);
+    afirmar($codigo === 422, 'una visita que referencia una foto inexistente responde 422');
+
+    $firmaComoFoto = $visitaConArchivos;
+    $firmaComoFoto['photos'][0]['storage_key'] = $claveFirma;
+    [$codigo] = llamar($app, 'PUT', '/api/visitas/' . $visitaConArchivos['id'], $firmaComoFoto, $token);
+    afirmar($codigo === 422, 'usar una firma como foto responde 422');
+
+    [$codigo] = llamar($app, 'GET', "/api/archivos/$clavePng", null, $token);
+    afirmar($codigo === 200, 'descargar el archivo propio responde 200');
+
+    $correoOtro = 'otro-' . Uuid::nuevo() . '@ejemplo.test';
+    $usuarios->guardar(new Usuario(Uuid::nuevo(), $correoOtro, 'Otro', password_hash($clavePrueba, PASSWORD_BCRYPT), 'transferencista', 'norte', true));
+    $tokenOtro = iniciar($app, $correoOtro, $clavePrueba);
+    [$codigo] = llamar($app, 'GET', "/api/archivos/$clavePng", null, $tokenOtro);
+    afirmar($codigo === 404, 'otro usuario no puede descargar un archivo ajeno');
+    $visitaOtro = $copiaDeVisita();
+    $visitaOtro['photos'][0]['storage_key'] = $clavePng;
+    $visitaOtro['signature_key'] = $claveFirma;
+    [$codigo] = llamar($app, 'PUT', '/api/visitas/' . $visitaOtro['id'], $visitaOtro, $tokenOtro);
+    afirmar($codigo === 422, 'otro usuario no puede referenciar archivos ajenos en una visita');
+    [$codigo] = llamar($app, 'GET', '/api/archivos/secreto.png', null, $token);
+    afirmar($codigo === 404, 'una clave que no tiene el formato del almacenamiento responde 404');
+
     $pdo->rollBack();
+    foreach ($archivosCreados as $clave) {
+        @unlink(dirname(__DIR__) . '/almacen/archivos/' . $clave);
+    }
     echo "Todas las pruebas de rutas pasaron. Datos de prueba revertidos.\n";
 } catch (Throwable $error) {
     $pdo->rollBack();
+    foreach ($archivosCreados as $clave) {
+        @unlink(dirname(__DIR__) . '/almacen/archivos/' . $clave);
+    }
     fwrite(STDERR, $error->getMessage() . "\n");
     exit(1);
 }

@@ -3,3 +3,6 @@
 /data/*.sqlite
 /data/*.db
 /data/*.db-journal
+
+# Archivos subidos (fotos y firmas): contenido real, no se versiona
+/almacen/
