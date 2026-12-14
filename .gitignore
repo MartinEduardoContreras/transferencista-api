@@ -1,3 +1,5 @@
 /vendor/
 /.env
 /data/*.sqlite
+/data/*.db
+/data/*.db-journal

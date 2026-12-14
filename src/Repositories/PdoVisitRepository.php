@@ -36,6 +36,21 @@ final class PdoVisitRepository implements VisitRepository
         return $fila === false ? null : $this->hidratar($fila);
     }
 
+    public function todas(): array
+    {
+        $ids = $this->pdo->query('SELECT id FROM visits ORDER BY arrival_at DESC')->fetchAll(PDO::FETCH_COLUMN);
+
+        $visitas = [];
+        foreach ($ids as $id) {
+            $visita = $this->buscar((string) $id);
+            if ($visita !== null) {
+                $visitas[] = $visita;
+            }
+        }
+
+        return $visitas;
+    }
+
     public function deFarmacia(string $farmaciaId): array
     {
         $consulta = $this->pdo->prepare(

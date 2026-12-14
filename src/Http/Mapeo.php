@@ -165,6 +165,22 @@ final class Mapeo
 
     // ---------- Detalles de la visita ----------
 
+    /**
+     * Los detalles de la visita (transferencias, promociones, fotos, trayecto) no necesitan id
+     * estable: la visita se reemplaza completa al guardarla. Si el cliente no envía id, el
+     * servidor genera uno.
+     * @param array<string, mixed> $d
+     */
+    private static function uuidOGenerado(array $d, string $campo): string
+    {
+        $valor = $d[$campo] ?? null;
+        if ($valor === null || $valor === '') {
+            return Uuid::nuevo();
+        }
+
+        return self::uuid($d, $campo);
+    }
+
     /** @param mixed $dato */
     private static function productoDesde(mixed $dato): VisitProduct
     {
@@ -189,7 +205,7 @@ final class Mapeo
         $d = self::objeto($dato, 'transfers');
 
         return new VisitTransfer(
-            id: self::uuid($d, 'id'),
+            id: self::uuidOGenerado($d, 'id'),
             product: self::texto($d, 'product', obligatorio: true),
             distributor: self::texto($d, 'distributor', obligatorio: true),
             quantity: self::entero($d, 'quantity', 1, self::MAX_UNIDADES),
@@ -206,9 +222,10 @@ final class Mapeo
         }
 
         return new VisitPromotion(
-            id: self::uuid($d, 'id'),
+            id: self::uuidOGenerado($d, 'id'),
             kind: $tipo,
-            description: self::texto($d, 'description', obligatorio: true),
+            // Opcional: una bonificación se describe con sus unidades y puede no tener texto.
+            description: self::texto($d, 'description'),
             product: self::textoONull($d, 'product'),
             quantity: self::enteroONull($d, 'quantity'),
             bonusQuantity: self::enteroONull($d, 'bonus_quantity'),
@@ -225,7 +242,7 @@ final class Mapeo
         }
 
         return new VisitPhoto(
-            id: self::uuid($d, 'id'),
+            id: self::uuidOGenerado($d, 'id'),
             kind: $tipo,
             takenAt: self::fecha($d, 'taken_at'),
             storageKey: self::textoONull($d, 'storage_key'),
@@ -238,7 +255,7 @@ final class Mapeo
         $d = self::objeto($dato, 'track');
 
         return new TrackPoint(
-            id: self::uuid($d, 'id'),
+            id: self::uuidOGenerado($d, 'id'),
             timeAt: self::fecha($d, 'time_at'),
             point: new GeoPoint(
                 self::latitud($d, 'lat'),

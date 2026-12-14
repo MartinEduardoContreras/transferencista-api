@@ -298,6 +298,22 @@ try {
     [$codigo] = llamar($app, 'GET', '/api/farmacias', null, 'token-inventado');
     afirmar($codigo === 401, 'sin token válido no se listan farmacias');
 
+    echo "Sincronización:\n";
+    $visitaSinIds = $visitaTn;
+    $visitaSinIds['id'] = Uuid::nuevo();
+    $visitaSinIds['transfers'] = [['product' => 'ALGINA', 'distributor' => 'Distribuidor B', 'quantity' => 3]];
+    $visitaSinIds['photos'] = [['kind' => 'before', 'taken_at' => '2026-12-05T13:10:00Z', 'storage_key' => null]];
+    [$codigo, $guardadaSinIds] = llamar($app, 'PUT', '/api/visitas/' . $visitaSinIds['id'], $visitaSinIds, $tn);
+    afirmar($codigo === 200 && Uuid::esValido($guardadaSinIds['transfers'][0]['id']), 'los detalles sin id reciben un id generado por el servidor');
+
+    [$codigo, $listaVisitasTn] = llamar($app, 'GET', '/api/visitas', null, $tn);
+    $idsTn = array_column($listaVisitasTn, 'id');
+    afirmar($codigo === 200 && in_array($visitaSinIds['id'], $idsTn, true) && !in_array($visitaId, $idsTn, true), 'GET /api/visitas del transferencista trae solo sus visitas');
+    [$codigo, $listaVisitasSn] = llamar($app, 'GET', '/api/visitas', null, $sn);
+    afirmar($codigo === 200 && in_array($visitaSinIds['id'], array_column($listaVisitasSn, 'id'), true), 'GET /api/visitas del supervisor trae las visitas de su zona');
+    [$codigo, $listaVisitasTs] = llamar($app, 'GET', '/api/visitas', null, $ts);
+    afirmar($codigo === 200 && !in_array($visitaSinIds['id'], array_column($listaVisitasTs, 'id'), true), 'el transferencista sur no ve visitas de norte');
+
     echo "Revocación y límite de intentos:\n";
     $correoRev = 'rev-' . Uuid::nuevo() . '@ejemplo.test';
     $usuarios->guardar(new Usuario(Uuid::nuevo(), $correoRev, 'Revocable', password_hash($clavePrueba, PASSWORD_BCRYPT), 'transferencista', 'norte', true));

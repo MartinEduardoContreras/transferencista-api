@@ -14,5 +14,8 @@ interface VisitRepository
     /** @return list<Visit> visitas de la farmacia, de la más reciente a la más antigua */
     public function deFarmacia(string $farmaciaId): array;
 
+    /** @return list<Visit> todas las visitas, de la más reciente a la más antigua */
+    public function todas(): array;
+
     public function guardar(Visit $visita): void;
 }

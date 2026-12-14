@@ -137,6 +137,20 @@ final class Aplicacion
                 return Respuesta::json($r, array_map(Mapeo::visitaA(...), array_values($visibles)));
             });
 
+            // Visitas que el usuario puede ver (sus visitas, o las de su zona si es supervisor).
+            $api->get('/visitas', static function (Request $s, Response $r) use ($farmacias, $visitas): Response {
+                $usuario = self::usuarioDe($s);
+                $visibles = [];
+                foreach ($visitas->todas() as $visita) {
+                    $farmacia = $farmacias->buscar($visita->pharmacyId);
+                    if (Permisos::puedeVerVisita($usuario, $visita, $farmacia)) {
+                        $visibles[] = Mapeo::visitaA($visita);
+                    }
+                }
+
+                return Respuesta::json($r, $visibles);
+            });
+
             $api->get('/visitas/{id}', static function (Request $s, Response $r, array $args) use ($farmacias, $visitas): Response {
                 if (!Uuid::esValido($args['id'])) {
                     return Respuesta::error($r, 'El id no es un UUID válido.', 422);
